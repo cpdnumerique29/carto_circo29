@@ -48,17 +48,19 @@
 <script>
 // ===================== RÉGLAGES =====================
 // Table et colonnes qui contiennent les zones (contours des circonscriptions)
-const ZONES_TABLE = "Choix_Circonscription";
-const ZONES_NAME_COL = "Circonscription";
-const ZONES_GEOM_COL = "Geometrie";
-const ZONES_CODE_COL = "UAI";
+// Modifiables aussi depuis l'adresse du widget, par exemple : .../?v=3&table=MaTable&geom=MaColonne
+const PARAMS = new URLSearchParams(location.search);
+const ZONES_TABLE = PARAMS.get("table") || "Choix_Circonscription";
+const ZONES_NAME_COL = PARAMS.get("name") || "Circonscription";
+const ZONES_GEOM_COL = PARAMS.get("geom") || "Geometrie";
+const ZONES_CODE_COL = PARAMS.get("code") || "UAI";
 // ====================================================
 
 const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
                 "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
                 "#843c39","#7b4173","#3182bd"];
 
-const VERSION = "fond v2 : communes, circonscriptions, écoles";
+const VERSION = "fond v3 : communes, circonscriptions, écoles";
 // Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
 const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
                      "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
@@ -268,7 +270,15 @@ async function loadZones() {
     else showMsg("");
   } catch (e) {
     console.warn("Zones indisponibles", e);
-    showMsg("Zones non chargées : donnez au widget l'accès complet au document, et vérifiez le nom de la table « " + ZONES_TABLE + " ». Les établissements s'affichent normalement.");
+    let hint = "";
+    try {
+      const tl = await grist.docApi.listTables();
+      hint = " Tables de ce document : " + tl.join(", ") + ".";
+    } catch (e2) {
+      hint = " Le widget n'a probablement pas l'accès complet au document.";
+    }
+    showMsg("Zones non chargées (table « " + ZONES_TABLE + " ») : " + (e && e.message ? e.message : e) + "." + hint +
+            " Si besoin, ajoutez &table=NOM à l'adresse du widget. Les établissements s'affichent normalement.");
   }
 }
 
