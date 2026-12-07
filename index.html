@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carte : circonscriptions et communes</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body, #map { height: 100%; margin: 0; }
+  #msg { position: absolute; z-index: 1000; left: 50px; top: 10px; right: 10px;
+         background: #fff3cd; border: 1px solid #e0c36a; border-radius: 4px;
+         padding: 6px 10px; font: 13px sans-serif; display: none; }
+  .zone-label { font: 600 12px sans-serif; }
+  #msg2 { top: 52px; }
+  .legend { background: #fff; padding: 6px 9px; border-radius: 4px; font: 12px sans-serif;
+            box-shadow: 0 1px 4px rgba(0,0,0,.35); line-height: 1.5; }
+  .legend .row { cursor: pointer; white-space: nowrap; user-select: none; }
+  .legend .row.off { opacity: .35; text-decoration: line-through; }
+  .legend .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+                 margin-right: 6px; vertical-align: -1px; border: 1px solid #fff;
+                 box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .legend .title { font-weight: 600; margin-bottom: 2px; }
+  .sym { background: none; border: none; }
+  .zname, .cname { background: none; border: none; }
+  .cname div { transform: translate(-50%, -50%); width: max-content; text-align: center;
+               font: 400 10px/1 sans-serif; color: #555; opacity: .72; letter-spacing: .1px;
+               text-shadow: -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff, 1px 1px 0 #fff; }
+  .zname div { transform: translate(-50%, -50%); width: max-content; max-width: 130px; text-align: center;
+               font: 700 12px/1.1 sans-serif; color: #1a1a1a; letter-spacing: .2px;
+               text-shadow: -1px -1px 0 #fff, 1px -1px 0 #fff, -1px 1px 0 #fff, 1px 1px 0 #fff, 0 0 4px #fff; }
+  .nest { position: relative; display: inline-flex; align-items: center; gap: 2px;
+          transform: translate(-50%, -50%); width: max-content;
+          filter: drop-shadow(0 0 1.5px #fff) drop-shadow(0 1px 1px rgba(0,0,0,.4)); }
+  .nest .flagtop { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: -2px; }
+  .nest.sel .main { outline: 3px solid #000; outline-offset: 2px; border-radius: 2px; }
+  .nest.sel { z-index: 9999; }
+  .legend .lsym { display: inline-block; width: 24px; vertical-align: middle; margin-right: 5px; }
+  .legend .lsym svg { display: inline-block; vertical-align: middle; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="msg"></div>
+<div id="msg2" style="position:absolute;z-index:1000;left:50px;right:10px;background:#fff3cd;border:1px solid #e0c36a;border-radius:4px;padding:6px 10px;font:13px sans-serif;display:none"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script>
+// ===================== RÉGLAGES =====================
+// Table et colonnes qui contiennent les zones (contours des circonscriptions)
+const ZONES_TABLE = "Choix_Circonscription";
+const ZONES_NAME_COL = "Circonscription";
+const ZONES_GEOM_COL = "Geometrie";
+const ZONES_CODE_COL = "UAI";
+// ====================================================
+
+const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
+                "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
+                "#843c39","#7b4173","#3182bd"];
+
+const VERSION = "fond v2 : communes, circonscriptions, écoles";
+// Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
+const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
+                     "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
+function colorFor(code, fallbackIndex) {
+  const i = CIRCO_ORDER.indexOf(code);
+  return COLORS[(i >= 0 ? i : (fallbackIndex || 0)) % COLORS.length];
+}
+
+function darken(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = [n >> 16, (n >> 8) & 255, n & 255].map(v => Math.round(v * f));
+  return "#" + c.map(v => v.toString(16).padStart(2, "0")).join("");
+}
+
+const map = L.map("map", { preferCanvas: true }).setView([48.25, -4.1], 8);
+map.attributionControl.setPrefix(VERSION);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: "© OpenStreetMap"
+}).addTo(map);
+
+map.createPane("zones");   map.getPane("zones").style.zIndex = 350;
+map.createPane("communes"); map.getPane("communes").style.zIndex = 360;
+map.createPane("labels");   map.getPane("labels").style.zIndex = 440; map.getPane("labels").style.pointerEvents = "none";
+map.createPane("points");  map.getPane("points").style.zIndex = 450;
+
+const zonesLayer  = L.layerGroup().addTo(map);
+const communesLayer = L.layerGroup().addTo(map);
+const labelsLayer = L.layerGroup().addTo(map);
+const communeNamesLayer = L.layerGroup().addTo(map);   // noms de communes (discrets), suivent la case « Communes »
+const pointsLayer = L.layerGroup().addTo(map);
+L.control.layers(null, { "Circonscriptions": zonesLayer, "Noms des circonscriptions": labelsLayer, "Communes": communesLayer, "Établissements": pointsLayer },
+                 { collapsed: true }).addTo(map);
+
+const markers = new Map();   // rowId -> marker
+let selectedId = null;
+let firstFit = true;
+let zonesBounds = null;
+
+function showMsg(text, id) {
+  const el = document.getElementById(id || "msg");
+  el.textContent = text; el.style.display = text ? "block" : "none";
+}
+
+// ---------- Lecture des géométries (GeoJSON, ou WKT POLYGON / MULTIPOLYGON) ----------
+function parseWktRing(s) {
+  return s.split(",").map(p => {
+    const [x, y] = p.trim().split(/\s+/).map(Number);
+    return [x, y];
+  });
+}
+function parseWkt(text) {
+  const t = text.trim();
+  const up = t.toUpperCase();
+  const inner = t.slice(t.indexOf("(")).trim();
+  const polyFrom = (str) => {   // "(r1),(r2)" avec parenthèses extérieures déjà retirées
+    return str.split(/\)\s*,\s*\(/).map(r => parseWktRing(r.replace(/[()]/g, "")));
+  };
+  if (up.startsWith("MULTIPOLYGON")) {
+    const body = inner.replace(/^\(\(\(/, "").replace(/\)\)\)$/, "");
+    return { type: "MultiPolygon",
+             coordinates: body.split(/\)\)\s*,\s*\(\(/).map(polyFrom) };
+  }
+  if (up.startsWith("POLYGON")) {
+    const body = inner.replace(/^\(\(/, "").replace(/\)\)$/, "");
+    return { type: "Polygon", coordinates: polyFrom(body) };
+  }
+  return null;
+}
+function parseGeometry(value) {
+  if (!value) return null;
+  if (typeof value === "object") return value;
+  const text = String(value).trim();
+  if (!text) return null;
+  try {
+    let g = JSON.parse(text);
+    if (g.type === "Feature") g = g.geometry;
+    return g;
+  } catch (e) {
+    try { return parseWkt(text); } catch (e2) { return null; }
+  }
+}
+
+// ---------- Limites des communes (fichier statique à côté de index.html) ----------
+const COMMUNES_FILE = "communes-29.geojson";
+const communeNames = [];
+// Un nom de commune n'est affiché que si la commune est assez large à l'écran pour le contenir
+function updateCommuneNames() {
+  const on = map.hasLayer(communesLayer);
+  const pxPerDeg = 256 * Math.pow(2, map.getZoom()) / 360;
+  communeNames.forEach(c => {
+    const want = on && (map.getZoom() >= 11 || c.span * pxPerDeg >= c.len * 3.6);
+    if (want && !c.shown) { communeNamesLayer.addLayer(c.m); c.shown = true; }
+    else if (!want && c.shown) { communeNamesLayer.removeLayer(c.m); c.shown = false; }
+  });
+}
+map.on("zoomend overlayadd overlayremove", updateCommuneNames);
+async function loadCommunes() {
+  try {
+    const res = await fetch(COMMUNES_FILE);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const geo = await res.json();
+    L.geoJSON(geo, {
+      pane: "communes", interactive: false,
+      style: f => ({ color: colorFor(f.properties.circo), weight: 1.3, opacity: 0.95,
+                     dashArray: "2 5", lineCap: "round", fill: false })
+    }).addTo(communesLayer);
+    communeNames.length = 0;
+    geo.features.forEach(f => {
+      const name = f.properties && f.properties.nom;
+      const lp = name && labelPoint(f.geometry, 14);
+      if (!lp) return;
+      const m = L.marker(lp, { pane: "labels", interactive: false, keyboard: false, icon: L.divIcon({
+        className: "cname", iconSize: [0, 0], html: `<div>${String(name).replace(/</g, "&lt;")}</div>` }) });
+      communeNames.push({ m, span: lp.span, len: String(name).length, shown: false });
+    });
+    updateCommuneNames();
+    map.attributionControl.setPrefix(VERSION + " · communes : " + communeNames.length);
+  } catch (e) {
+    console.warn("Limites communales non chargées", e);
+    map.attributionControl.setPrefix(VERSION + " · communes : erreur de chargement");
+  }
+}
+loadCommunes();
+
+// ---------- Position des noms : point le plus "à l'intérieur" du plus grand polygone ----------
+function ringArea(r) { let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] * r[i][1] - r[i][0] * r[j][1]); return Math.abs(a / 2); }
+function inRing(x, y, r) {
+  let ins = false;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const xi = r[i][0], yi = r[i][1], xj = r[j][0], yj = r[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) ins = !ins;
+  }
+  return ins;
+}
+function distToRing(x, y, r, kx) {
+  let best = Infinity;
+  for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+    const ax = r[j][0] * kx, ay = r[j][1], bx = r[i][0] * kx, by = r[i][1], px = x * kx;
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    let t = l2 ? ((px - ax) * dx + (y - ay) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t));
+    best = Math.min(best, Math.hypot(px - (ax + t * dx), y - (ay + t * dy)));
+  }
+  return best;
+}
+function labelPoint(geom, N) {
+  const polys = geom.type === "Polygon" ? [geom.coordinates] : geom.type === "MultiPolygon" ? geom.coordinates : [];
+  if (!polys.length) return null;
+  const ring = polys.map(p => p[0]).sort((a, b) => ringArea(b) - ringArea(a))[0];
+  let minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9;
+  ring.forEach(p => { minx = Math.min(minx, p[0]); maxx = Math.max(maxx, p[0]); miny = Math.min(miny, p[1]); maxy = Math.max(maxy, p[1]); });
+  const kx = Math.cos(((miny + maxy) / 2) * Math.PI / 180);
+  let best = null, bd = -1; N = N || 40;
+  for (let i = 1; i < N; i++) for (let j = 1; j < N; j++) {
+    const x = minx + (maxx - minx) * i / N, y = miny + (maxy - miny) * j / N;
+    if (!inRing(x, y, ring)) continue;
+    const d = distToRing(x, y, ring, kx);
+    if (d > bd) { bd = d; best = [y, x]; }
+  }
+  if (!best) best = [(miny + maxy) / 2, (minx + maxx) / 2];
+  best.span = maxx - minx;                 // largeur (en degrés de longitude) du plus grand morceau
+  return best;
+}
+
+// ---------- Zones (contours des circonscriptions) ----------
+let zonesPromise = null;                 // un seul chargement des zones, même si Grist appelle plusieurs fois
+function ensureZones() { if (!zonesPromise) zonesPromise = loadZones(); return zonesPromise; }
+async function loadZones() {
+  try {
+    const t = await grist.docApi.fetchTable(ZONES_TABLE);
+    zonesLayer.clearLayers();
+    labelsLayer.clearLayers();
+    zonesBounds = null;
+    const labelled = new Set();           // un seul nom par circonscription
+    const names = t[ZONES_NAME_COL] || [];
+    const geoms = t[ZONES_GEOM_COL] || [];
+    const codes = t[ZONES_CODE_COL] || [];
+    if (!(ZONES_GEOM_COL in t)) {
+      showMsg("Colonne « " + ZONES_GEOM_COL + " » introuvable dans la table « " + ZONES_TABLE + " ».");
+      return;
+    }
+    let shown = 0;
+    geoms.forEach((raw, i) => {
+      const geom = parseGeometry(raw);
+      if (!geom) return;
+      const color = colorFor(codes[i], i);
+      try {
+        const layer = L.geoJSON({ type: "Feature", properties: {}, geometry: geom }, {
+          pane: "zones",
+          style: { color: color, weight: 2, fillColor: color, fillOpacity: 0.12 }
+        });
+        layer.bindTooltip(String(names[i] || ""), { sticky: true, className: "zone-label" });
+        layer.addTo(zonesLayer);
+        const lp = labelPoint(geom);
+        const lkey = String(codes[i] || names[i] || "");
+        if (lp && names[i] && !labelled.has(lkey)) {
+          labelled.add(lkey);
+          L.marker(lp, { pane: "labels", interactive: false, keyboard: false, icon: L.divIcon({
+            className: "zname", iconSize: [0, 0], html: `<div style="color:${darken(color, 0.62)}">${String(names[i]).replace(/</g, "&lt;")}</div>` }) }).addTo(labelsLayer);
+        }
+        const b = layer.getBounds();
+        zonesBounds = zonesBounds ? zonesBounds.extend(b) : b;
+        shown++;
+      } catch (e) { console.warn("Géométrie ignorée (ligne " + (i + 1) + ")", e); }
+    });
+    if (shown === 0) showMsg("Aucune zone affichée : la colonne « " + ZONES_GEOM_COL + " » est vide ou illisible.");
+    else showMsg("");
+  } catch (e) {
+    console.warn("Zones indisponibles", e);
+    showMsg("Zones non chargées : donnez au widget l'accès complet au document, et vérifiez le nom de la table « " + ZONES_TABLE + " ». Les établissements s'affichent normalement.");
+  }
+}
+
+// ---------- Établissements (facultatifs) ----------
+// Catégories reconnues à partir de la colonne « Type » (facultative) ; sans elle, tout est affiché comme école.
+const CATS = [
+  { key: "ecole",   label: "Écoles",   color: "#e63946", shape: "circle" },
+  { key: "college", label: "Collèges", color: "#6a3d9a", shape: "square" },
+  { key: "autre",   label: "Autres",   color: "#777777", shape: "circle" }
+];
+const CAT = Object.fromEntries(CATS.map(c => [c.key, c]));
+const catActive = new Set(CATS.map(c => c.key));
+function catOf(type) {
+  const n = String(type == null ? "" : type).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (!n) return "ecole";
+  if (n.includes("college")) return "college";
+  if (n.includes("ecole") || n.includes("primaire") || n.includes("maternelle") || n.includes("elementaire")) return "ecole";
+  return "autre";
+}
+function plainTitle(html) {   // première ligne de l'étiquette, sans balises HTML
+  return String(html == null ? "" : html).split(/<br\s*\/?>/i)[0].replace(/<[^>]*>/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").trim();
+}
+function squareIcon(color, sel) {
+  const sz = sel ? 16 : 11;
+  return L.divIcon({ className: "sym", iconSize: [0, 0], iconAnchor: [0, 0], popupAnchor: [0, -8],
+    html: `<div style="transform:translate(-50%,-50%);width:${sz}px;height:${sz}px;background:${color};border:${sel ? 3 : 1}px solid ${sel ? "#000" : "#fff"};box-shadow:0 0 2px rgba(0,0,0,.6)"></div>` });
+}
+function circleStyle(color, sel) {
+  return sel ? { radius: 9, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
+             : { radius: 5.5, color: "#fff", weight: 1, fillColor: color, fillOpacity: 0.92 };
+}
+
+let lastRecords = null, lastMappings = null, counts = {};
+const legend = L.control({ position: "bottomleft" });
+legend.onAdd = function () { this._div = L.DomUtil.create("div", "legend"); L.DomEvent.disableClickPropagation(this._div); return this._div; };
+function drawLegend(show) {
+  const el = legend._div; if (!el) return;
+  if (!show) { el.style.display = "none"; return; }
+  el.style.display = "block";
+  let html = '<div class="title">Établissements</div>';
+  CATS.forEach(c => {
+    if (!counts[c.key]) return;
+    const sym = c.shape === "square"
+      ? `<svg width="14" height="14" viewBox="0 0 14 14" style="display:block"><rect x="2" y="2" width="10" height="10" fill="${c.color}" stroke="#333" stroke-width="1"/></svg>`
+      : `<svg width="14" height="14" viewBox="0 0 14 14" style="display:block"><circle cx="7" cy="7" r="5" fill="${c.color}" stroke="#333" stroke-width="1"/></svg>`;
+    html += `<div class="row ${catActive.has(c.key) ? "" : "off"}" data-k="${c.key}"><span class="lsym">${sym}</span>${c.label} (${counts[c.key]})</div>`;
+  });
+  el.innerHTML = html;
+  el.querySelectorAll(".row").forEach(row => row.onclick = () => {
+    const k = row.dataset.k;
+    if (catActive.has(k)) catActive.delete(k); else catActive.add(k);
+    if (lastRecords) drawPoints(lastRecords, lastMappings);
+  });
+}
+legend.addTo(map);
+
+function drawPoints(records, mappings) {
+  lastRecords = records; lastMappings = mappings;
+  const hasType = !!(mappings && mappings.Type);
+  pointsLayer.clearLayers(); markers.clear(); counts = {};
+  for (const r of records) {
+    const lat = Number(r.Latitude), lng = Number(r.Longitude);
+    if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) continue;
+    const key = hasType ? catOf(r.Type) : "ecole", cat = CAT[key];
+    counts[key] = (counts[key] || 0) + 1;
+    if (!catActive.has(key)) continue;                     // masqué via la légende
+    const sel = r.id === selectedId;
+    let m, setSel;
+    if (cat.shape === "square") {
+      m = L.marker([lat, lng], { pane: "points", icon: squareIcon(cat.color, sel), keyboard: false });
+      setSel = on => m.setIcon(squareIcon(cat.color, on));
+    } else {
+      m = L.circleMarker([lat, lng], Object.assign({ pane: "points" }, circleStyle(cat.color, sel)));
+      setSel = on => m.setStyle(circleStyle(cat.color, on));
+    }
+    m.setSel = setSel;
+    const title = plainTitle(r.Name);
+    if (title) m.bindTooltip(title, { direction: "top", offset: [0, -6] });
+    if (r.Name != null && r.Name !== "") m.bindPopup(String(r.Name), { maxWidth: 380 });
+    m.on("click", () => grist.setCursorPos({ rowId: r.id }));
+    m.addTo(pointsLayer);
+    markers.set(r.id, m);
+  }
+  drawLegend(hasType && Object.keys(counts).length > 0);
+}
+
+function fitToZones() {
+  if (firstFit && zonesBounds && zonesBounds.isValid()) { map.fitBounds(zonesBounds, { padding: [10, 10] }); firstFit = false; }
+}
+
+grist.ready({
+  requiredAccess: "full",
+  columns: [   // tout est facultatif : la carte fonctionne même sans aucun point
+    { name: "Name",      title: "Nom / info-bulle (HTML accepté) — facultatif",           type: "Text",    optional: true },
+    { name: "Longitude", title: "Longitude — facultatif",                                  type: "Numeric", optional: true },
+    { name: "Latitude",  title: "Latitude — facultatif",                                   type: "Numeric", optional: true },
+    { name: "Type",      title: "Type d'établissement (École, Collège…) — facultatif",     type: "Text",    optional: true }
+  ]
+});
+
+ensureZones().then(fitToZones);
+
+grist.onRecords(async (records, mappings) => {
+  await ensureZones();
+  fitToZones();
+  const mapped = grist.mapColumnNames(records, mappings);
+  if (mapped) drawPoints(mapped, mappings);
+});
+
+grist.onRecord((record, mappings) => {
+  const mapped = grist.mapColumnNames(record, mappings);
+  const previous = selectedId && markers.get(selectedId);
+  if (previous && previous.setSel) previous.setSel(false);
+  selectedId = mapped ? mapped.id : null;
+  const m = selectedId && markers.get(selectedId);
+  if (m) {
+    if (m.setSel) m.setSel(true);
+    if (m.bringToFront) m.bringToFront();
+    map.panTo(m.getLatLng());
+    if (m.getPopup()) m.openPopup();
+  }
+});
+</script>
+</body>
+</html>
