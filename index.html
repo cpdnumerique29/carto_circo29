@@ -57,7 +57,7 @@ const COLORS = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd","#8c564b",
                 "#e377c2","#7f7f7f","#bcbd22","#17becf","#393b79","#8c6d31",
                 "#843c39","#7b4173","#3182bd"];
 
-const VERSION = "fond v4 : communes, circonscriptions, écoles";
+const VERSION = "fond v9 : formes par type";
 // Ordre fixe des 15 circonscriptions : une couleur stable par code UAI
 const CIRCO_ORDER = ["0290133M","0290135P","0290136R","0290138T","0290139U","0290140V","0290141W",
                      "0290142X","0290144Z","0290145A","0291705W","0291707Y","0292052Y","0292053Z","0292108J"];
@@ -271,32 +271,68 @@ async function loadZones() {
 }
 
 // ---------- Établissements (facultatifs) ----------
-// Catégories reconnues à partir de la colonne « Type » (facultative) ; sans elle, tout est affiché comme école.
-const CATS = [
-  { key: "ecole",   label: "Écoles",   color: "#e63946", shape: "circle" },
-  { key: "college", label: "Collèges", color: "#6a3d9a", shape: "square" },
-  { key: "autre",   label: "Autres",   color: "#777777", shape: "circle" }
+// Forme = type d'établissement ; couleur = statut (public / privé)
+//   école : carré · collège : rond · lycée : triangle · service administratif : étoile verte
+//   médico-social : rond jaune · tous les autres : étoile grise
+const BLUE = "#1f6fd1", ORANGE = "#e8481c", GREY = "#6b6b6b";
+const KINDS = [
+  { key: "ecole_pu",   label: "Écoles publiques",   shape: "square",   color: BLUE },
+  { key: "ecole_pr",   label: "Écoles privées",     shape: "square",   color: ORANGE },
+  { key: "college_pu", label: "Collèges publics",   shape: "circle",   color: BLUE },
+  { key: "college_pr", label: "Collèges privés",    shape: "circle",   color: ORANGE },
+  { key: "lycee_pu",   label: "Lycées publics",     shape: "triangle", color: BLUE },
+  { key: "lycee_pr",   label: "Lycées privés",      shape: "triangle", color: ORANGE },
+  { key: "admin",      label: "Services administratifs", shape: "star", color: "#2e9e44" },
+  { key: "medico",     label: "Médico-social",      shape: "circle",   color: "#f2c500" },
+  { key: "autre",      label: "Autres établissements", shape: "star",  color: GREY }
 ];
-const CAT = Object.fromEntries(CATS.map(c => [c.key, c]));
-const catActive = new Set(CATS.map(c => c.key));
-function catOf(type) {
-  const n = String(type == null ? "" : type).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  if (!n) return "ecole";
-  if (n.includes("college")) return "college";
-  if (n.includes("ecole") || n.includes("primaire") || n.includes("maternelle") || n.includes("elementaire")) return "ecole";
-  return "autre";
-}
+const KIND = Object.fromEntries(KINDS.map(k => [k.key, k]));
+const kindActive = new Set(KINDS.map(k => k.key));
+
+function norm2(t) { return String(t == null ? "" : t).normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
 function plainTitle(html) {   // première ligne de l'étiquette, sans balises HTML
   return String(html == null ? "" : html).split(/<br\s*\/?>/i)[0].replace(/<[^>]*>/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").trim();
 }
-function squareIcon(color, sel) {
-  const sz = sel ? 16 : 11;
-  return L.divIcon({ className: "sym", iconSize: [0, 0], iconAnchor: [0, 0], popupAnchor: [0, -8],
-    html: `<div style="transform:translate(-50%,-50%);width:${sz}px;height:${sz}px;background:${color};border:${sel ? 3 : 1}px solid ${sel ? "#000" : "#fff"};box-shadow:0 0 2px rgba(0,0,0,.6)"></div>` });
+// Statut : le mot PR / PU du nom fait foi ; à défaut, la colonne « Statut » si elle est associée
+// (texte contenant PR, PU, « privé » ou « public »)
+function isPrivate(r) {
+  const tok = t => /(^|[\s\-(])PR($|[\s\-)])/.test(t) ? true : /(^|[\s\-(])PU($|[\s\-)])/.test(t) ? false : null;
+  const fromName = tok(plainTitle(r.Name));
+  if (fromName !== null) return fromName;
+  if (r.Statut != null && r.Statut !== "") {
+    const t = String(r.Statut), n = norm2(t);
+    const v = tok(t);
+    if (v !== null) return v;
+    if (n.includes("prive")) return true;
+  }
+  return false;
 }
-function circleStyle(color, sel) {
-  return sel ? { radius: 9, color: "#000", weight: 3, fillColor: "#ffd400", fillOpacity: 1 }
-             : { radius: 5.5, color: "#fff", weight: 1, fillColor: color, fillOpacity: 0.92 };
+function kindOf(r, hasType) {
+  if (!hasType) return isPrivate(r) ? "ecole_pr" : "ecole_pu";
+  const n = norm2(r.Type);
+  const st = isPrivate(r) ? "pr" : "pu";
+  if (n.includes("administratif") || n.includes("information")) return "admin";   // dont « Information et orientation »
+  if (n.includes("medico") || n.includes("erea")) return "medico";                  // dont EREA
+  if (n.includes("college")) return "college_" + st;
+  if (n.includes("lycee") || n.includes("lgt") || n.includes("lpo")) return "lycee_" + st;
+  if (n.includes("ecole") || n.includes("primaire") || n.includes("maternelle") || n.includes("elementaire")) return "ecole_" + st;
+  return "autre";
+}
+
+const STAR_PTS = (() => { const p = []; for (let i = 0; i < 10; i++) { const r = i % 2 ? 2.7 : 6.4, a = -Math.PI / 2 + i * Math.PI / 5; p.push((7 + r * Math.cos(a)).toFixed(2) + "," + (7 + r * Math.sin(a)).toFixed(2)); } return p.join(" "); })();
+function shapeSvg(shape, color, size, sel) {
+  const fill = sel ? "#ffd400" : color, st = sel ? "#000" : "#fff", sw = sel ? 1.6 : 0.9;
+  let g;
+  if (shape === "square")        g = `<rect x="1.5" y="1.5" width="11" height="11" fill="${fill}" stroke="${st}" stroke-width="${sw}"/>`;
+  else if (shape === "triangle") g = `<polygon points="7,1 13.2,13 0.8,13" fill="${fill}" stroke="${st}" stroke-width="${sw}" stroke-linejoin="round"/>`;
+  else if (shape === "star")     g = `<polygon points="${STAR_PTS}" fill="${fill}" stroke="${st}" stroke-width="${sw}" stroke-linejoin="round"/>`;
+  else                           g = `<circle cx="7" cy="7" r="5.8" fill="${fill}" stroke="${st}" stroke-width="${sw}"/>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 14 14" style="display:block">${g}</svg>`;
+}
+function kindIcon(k, sel) {
+  const sz = sel ? 22 : 15;
+  return L.divIcon({ className: "sym", iconSize: [0, 0], iconAnchor: [0, 0], popupAnchor: [0, -sz / 2],
+    html: `<div style="transform:translate(-50%,-50%);width:${sz}px;height:${sz}px;filter:drop-shadow(0 0 1px rgba(0,0,0,.65))">${shapeSvg(k.shape, k.color, sz, sel)}</div>` });
 }
 
 let lastRecords = null, lastMappings = null, counts = {};
@@ -307,17 +343,14 @@ function drawLegend(show) {
   if (!show) { el.style.display = "none"; return; }
   el.style.display = "block";
   let html = '<div class="title">Établissements</div>';
-  CATS.forEach(c => {
-    if (!counts[c.key]) return;
-    const sym = c.shape === "square"
-      ? `<svg width="14" height="14" viewBox="0 0 14 14" style="display:block"><rect x="2" y="2" width="10" height="10" fill="${c.color}" stroke="#333" stroke-width="1"/></svg>`
-      : `<svg width="14" height="14" viewBox="0 0 14 14" style="display:block"><circle cx="7" cy="7" r="5" fill="${c.color}" stroke="#333" stroke-width="1"/></svg>`;
-    html += `<div class="row ${catActive.has(c.key) ? "" : "off"}" data-k="${c.key}"><span class="lsym">${sym}</span>${c.label} (${counts[c.key]})</div>`;
+  KINDS.forEach(k => {
+    if (!counts[k.key]) return;
+    html += `<div class="row ${kindActive.has(k.key) ? "" : "off"}" data-k="${k.key}"><span class="lsym">${shapeSvg(k.shape, k.color, 14, false)}</span>${k.label} (${counts[k.key]})</div>`;
   });
   el.innerHTML = html;
   el.querySelectorAll(".row").forEach(row => row.onclick = () => {
-    const k = row.dataset.k;
-    if (catActive.has(k)) catActive.delete(k); else catActive.add(k);
+    const key = row.dataset.k;
+    if (kindActive.has(key)) kindActive.delete(key); else kindActive.add(key);
     if (lastRecords) drawPoints(lastRecords, lastMappings);
   });
 }
@@ -330,27 +363,19 @@ function drawPoints(records, mappings) {
   for (const r of records) {
     const lat = Number(r.Latitude), lng = Number(r.Longitude);
     if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) continue;
-    const key = hasType ? catOf(r.Type) : "ecole", cat = CAT[key];
+    const key = kindOf(r, hasType), k = KIND[key];
     counts[key] = (counts[key] || 0) + 1;
-    if (!catActive.has(key)) continue;                     // masqué via la légende
-    const sel = r.id === selectedId;
-    let m, setSel;
-    if (cat.shape === "square") {
-      m = L.marker([lat, lng], { pane: "points", icon: squareIcon(cat.color, sel), keyboard: false });
-      setSel = on => m.setIcon(squareIcon(cat.color, on));
-    } else {
-      m = L.circleMarker([lat, lng], Object.assign({ pane: "points" }, circleStyle(cat.color, sel)));
-      setSel = on => m.setStyle(circleStyle(cat.color, on));
-    }
-    m.setSel = setSel;
+    if (!kindActive.has(key)) continue;                    // masqué via la légende
+    const m = L.marker([lat, lng], { pane: "points", icon: kindIcon(k, r.id === selectedId), keyboard: false });
+    m.setSel = on => m.setIcon(kindIcon(k, on));
     const title = plainTitle(r.Name);
-    if (title) m.bindTooltip(title, { direction: "top", offset: [0, -6] });
+    if (title) m.bindTooltip(title, { direction: "top", offset: [0, -8] });
     if (r.Name != null && r.Name !== "") m.bindPopup(String(r.Name), { maxWidth: 380 });
     m.on("click", () => grist.setCursorPos({ rowId: r.id }));
     m.addTo(pointsLayer);
     markers.set(r.id, m);
   }
-  drawLegend(hasType && Object.keys(counts).length > 0);
+  drawLegend(Object.keys(counts).length > 0);
 }
 
 function fitToZones() {
@@ -363,7 +388,8 @@ grist.ready({
     { name: "Name",      title: "Nom / info-bulle (HTML accepté) — facultatif",           type: "Text",    optional: true },
     { name: "Longitude", title: "Longitude — facultatif",                                  type: "Numeric", optional: true },
     { name: "Latitude",  title: "Latitude — facultatif",                                   type: "Numeric", optional: true },
-    { name: "Type",      title: "Type d'établissement (École, Collège…) — facultatif",     type: "Text",    optional: true }
+    { name: "Type",      title: "Type d'établissement (École, Collège, Lycée…) — facultatif", type: "Text",  optional: true },
+    { name: "Statut",    title: "Public / privé (texte contenant PU/PR ou privé) — facultatif", type: "Text", optional: true }
   ]
 });
 
@@ -379,12 +405,12 @@ grist.onRecords(async (records, mappings) => {
 grist.onRecord((record, mappings) => {
   const mapped = grist.mapColumnNames(record, mappings);
   const previous = selectedId && markers.get(selectedId);
-  if (previous && previous.setSel) previous.setSel(false);
+  if (previous && previous.setSel) { previous.setSel(false); previous.setZIndexOffset(0); }
   selectedId = mapped ? mapped.id : null;
   const m = selectedId && markers.get(selectedId);
   if (m) {
     if (m.setSel) m.setSel(true);
-    if (m.bringToFront) m.bringToFront();
+    m.setZIndexOffset(1000);
     map.panTo(m.getLatLng());
     if (m.getPopup()) m.openPopup();
   }
